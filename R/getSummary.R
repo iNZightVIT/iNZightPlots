@@ -614,7 +614,8 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
 
             xtype <- vartypes[[vnames$x]]
             header_shape <- NULL
-            header_values <- list(x = vnames$x)
+            ## subset is always sent: i18next prints a missing {{subset}} literally
+            header_values <- list(x = vnames$x, subset = "")
             header <- switch(xtype,
                 "numeric" = {
                     if ("y" %in% names(vnames)) {
@@ -651,23 +652,18 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                                 )
                             },
                             "factor" = {
-                                header_shape <- switch(table.direction,
-                                    vertical = "factorByFactorVertical",
-                                    horizontal = "factorByFactorHorizontal"
-                                )
+                                header_shape <- "factorByFactor"
+                                x_axis <- switch(table.direction,
+                                    vertical = "rows",
+                                    horizontal = "columns")
+                                y_axis <- switch(table.direction,
+                                    vertical = "columns",
+                                    horizontal = "rows")
+                                header_values$xAxis <- x_axis
+                                header_values$yAxis <- y_axis
                                 sprintf(
                                     "%s of the distribution of %s (%s) by %s (%s)",
-                                    stype,
-                                    vnames$x,
-                                    switch(table.direction,
-                                        vertical = "rows",
-                                        horizontal = "columns"
-                                    ),
-                                    vnames$y,
-                                    switch(table.direction,
-                                        vertical = "columns",
-                                        horizontal = "rows"
-                                    )
+                                    stype, vnames$x, x_axis, vnames$y, y_axis
                                 )
                             }
                         )
@@ -683,12 +679,13 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
 
             if (o != "all") {
                 parts <- c(parts, list(out_rule("-", width)))
-                header <- paste0(header, ", for ", vnames$g1, " = ", o)
-                if (!is.null(header_key)) {
-                    header_key <- paste0(header_key, "Subset")
-                    header_values$g1 <- vnames$g1
-                    header_values$level <- o
-                }
+                suffix <- paste0(", for ", vnames$g1, " = ", o)
+                header <- paste0(header, suffix)
+                header_values$subset <- list(list(
+                    text = suffix,  # English fallback
+                    key = "plotSummary.section.forLevel",
+                    values = list(g1 = vnames$g1, level = o)
+                ))
             }
             header <- paste0(header, ":")
 
