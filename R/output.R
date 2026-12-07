@@ -43,7 +43,11 @@ out_table <- function(mat,
                       separator_after = NULL,
                       caption = NULL) {
     stopifnot(is.matrix(mat) || is.data.frame(mat))
-    mat <- as.matrix(mat)
+    ## Keep data.frames so mixed numeric/character columns survive for the wire
+    ## (e.g. estimates as numbers + format_pval strings). Matrices stay matrices.
+    if (!is.data.frame(mat)) {
+        mat <- as.matrix(mat)
+    }
     out_node("table",
         mat = mat,
         col_headers = col_headers,
@@ -64,30 +68,54 @@ out_table <- function(mat,
 format_plain.out_table <- function(x, ...) {
     mat <- x$mat
 
-    mat <- matrix(
-        vapply(seq_len(ncol(mat)), function(j) {
-            col <- mat[, j]
-            if (is.numeric(col)) {
-                fmt_args <- list(col, scientific = x$scientific)
-                if (x$digits > 0L) {
-                    fmt_args$digits <- x$digits
-                } else {
-                    fmt_args$nsmall <- 0L
-                    fmt_args$big.mark <- ""
-                }
-                formatted <- do.call(format, fmt_args)
+    format_col <- function(col) {
+        if (is.numeric(col)) {
+            fmt_args <- list(col, scientific = x$scientific)
+            if (x$digits > 0L) {
+                fmt_args$digits <- x$digits
             } else {
-                formatted <- as.character(col)
+                fmt_args$nsmall <- 0L
+                fmt_args$big.mark <- ""
             }
-            formatted[is.na(formatted)] <- x$na_replace
-            formatted[grep("NA", formatted)] <- x$na_replace
+            formatted <- do.call(format, fmt_args)
+            ## is.na(NaN) is TRUE — keep NaN for nan_replace, only blank true NA
+            na_only <- is.na(col)
+            if (is.double(col)) na_only <- na_only & !is.nan(col)
+            formatted[na_only] <- x$na_replace
             if (!is.null(x$nan_replace)) {
                 formatted <- gsub("NaN", x$nan_replace, formatted)
             }
+            formatted[grep("NA", formatted)] <- x$na_replace
             formatted
-        }, character(nrow(mat))),
-        nrow = nrow(mat)
-    )
+        } else {
+            formatted <- as.character(col)
+            formatted[is.na(formatted)] <- x$na_replace
+            if (!is.null(x$nan_replace)) {
+                formatted <- gsub("NaN", x$nan_replace, formatted)
+            }
+            formatted[grep("NA", formatted)] <- x$na_replace
+            formatted
+        }
+    }
+
+    ## Format a fully-numeric matrix in one pass so digit widths match
+    ## across columns (e.g. 5.710 not 5.71 beside 5.843 / 5.977).
+    if (is.matrix(mat) && is.numeric(mat)) {
+        formatted <- format_col(mat)
+        dim(formatted) <- dim(mat)
+        mat <- formatted
+    } else {
+        n_row <- nrow(mat)
+        n_col <- ncol(mat)
+        is_df <- is.data.frame(mat)
+        mat <- matrix(
+            vapply(seq_len(n_col), function(j) {
+                col <- if (is_df) mat[[j]] else mat[, j]
+                format_col(col)
+            }, character(n_row)),
+            nrow = n_row
+        )
+    }
 
     if (!is.null(x$col_headers)) {
         mat <- rbind(x$col_headers, mat)
@@ -139,6 +167,19 @@ out_with_i18n <- function(node, key = NULL, values = NULL) {
     if (!is.null(key)) node$.i18n_key <- key
     if (!is.null(values)) node$.i18n_values <- values
     node
+}
+
+## A translation key and its named values: i18n_ref("a.b", n = "3").
+## Used by the .i18n arguments of out_kv(), out_test() and friends.
+i18n_ref <- function(key, ...) {
+    values <- list(...)
+    list(key = key, values = if (length(values) > 0L) values else NULL)
+}
+
+## One item of a list value (like "details" in the missing-value header):
+## the English text, plus the key and values that translate it.
+i18n_item <- function(text, key, ...) {
+    c(list(text = text), i18n_ref(key, ...))
 }
 
 out_text <- function(..., .bold = FALSE, .italic = FALSE,
@@ -266,14 +307,18 @@ format_plain.out_doc <- function(x, ...) {
     }))
 }
 
-out_kv <- function(..., indent = 3L) {
+out_kv <- function(..., indent = 3L, .i18n = NULL) {
     args <- list(...)
     if (length(args) == 1L && is.list(args[[1]])) {
         pairs <- args[[1]]
     } else {
         pairs <- args
     }
-    out_node("kv", pairs = pairs, indent = as.integer(indent))
+    if (!is.null(.i18n)) stopifnot(length(.i18n) == length(pairs))
+    node <- out_node("kv", pairs = pairs, indent = as.integer(indent))
+    ## list(label = key, value = i18n_ref(...) or NULL) per pair
+    if (!is.null(.i18n)) node$.i18n <- unname(.i18n)
+    node
 }
 
 #' @exportS3Method format_plain out_kv
@@ -302,10 +347,24 @@ format_plain.out_test <- function(x, ...) {
         names(x$statistic), " = ",
         format(x$statistic, digits = 5)
     )
-    param_parts <- paste0(
-        names(x$parameter), " = ",
-        format(x$parameter, digits = 5)
-    )
+    ## Collapse multi-value params that share a name as "df = 2 and 147"
+    if (length(x$parameter) == 0L) {
+        param_parts <- character(0)
+    } else if (length(unique(names(x$parameter))) == 1L &&
+        length(x$parameter) > 1L) {
+        param_parts <- paste0(
+            names(x$parameter)[1L], " = ",
+            paste(
+                format(unname(x$parameter), digits = 5, trim = TRUE),
+                collapse = " and "
+            )
+        )
+    } else {
+        param_parts <- paste0(
+            names(x$parameter), " = ",
+            format(x$parameter, digits = 5)
+        )
+    }
     pval <- format_pval(x$p_value, x$opts %||% list(min_pval = 2.2e-16))
     pval_prefix <- if (startsWith(pval, "<")) "" else "= "
 

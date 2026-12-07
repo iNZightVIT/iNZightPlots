@@ -295,184 +295,150 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
     parts <- c(parts, list(out_h1(title_text, width, .key = title_key)))
 
     ## --- Header metadata ---
-
     scatter <- FALSE
     if ("y" %in% names(vnames)) {
         if (vartypes[[vnames$x]] == "numeric" & vartypes[[vnames$y]] == "numeric") {
             scatter <- TRUE
         }
     }
-    
-    hdr_row <- function(key = NULL, ...) {
-        values <- list(...)
-        list(
-            key = key, 
-            values = if (length(values) > 0L) values else NULL)
-    }
-    type_of <- function(v) gsub("factor", "categorical", vartypes[[v]])
 
-    mat <- cbind(
-        ind(
-            ifelse(scatter,
-                "Response/outcome variable: ",
-                "Primary variable of interest: "
-            )
-        ),
+    type_label <- function(name) {
         paste0(
-            ifelse(scatter, vnames$y, vnames$x),
-            " (",
-            gsub(
-                "factor", "categorical",
-                vartypes[[ifelse(scatter, vnames$y, vnames$x)]]
-            ),
+            name, " (",
+            gsub("factor", "categorical", vartypes[[name]]),
             ")"
         )
+    }
+
+    ## "height (numeric)" -> {{variable}} ($t(plotSummary.varType.{{type}}))
+    type_ref <- function(name) {
+        i18n_ref("plotSummary.header.variableType",
+            variable = name,
+            type = gsub("factor", "categorical", vartypes[[name]])
+        )
+    }
+
+    ## var_i18n / count_i18n run parallel to var_pairs / count_pairs:
+    ## list(label = key, value = i18n_ref(...) or NULL) for each pair
+    var_pairs <- list()
+    var_i18n <- list()
+    primary_key <- if (scatter) {
+        "Response/outcome variable"
+    } else {
+        "Primary variable of interest"
+    }
+    primary_name <- if (scatter) vnames$y else vnames$x
+    var_pairs[[primary_key]] <- type_label(primary_name)
+    var_i18n[[primary_key]] <- list(
+        label = if (scatter) "plotSummary.header.response" else "plotSummary.header.primary",
+        value = type_ref(primary_name)
     )
-    primary_var <- ifelse(scatter, vnames$y, vnames$x)
-    hdr <- list(hdr_row(
-        if (scatter) "plotSummary.header.response" else "plotSummary.header.primary",
-        variable = primary_var, type = type_of(primary_var)
-    ))
 
     if ("y" %in% names(vnames)) {
-        mat <- rbind(
-            mat,
-            cbind(
-                ind(
-                    paste0(
-                        ifelse(scatter,
-                            "Predictor/explanatory",
-                            "Secondary"
-                        ),
-                        " variable: "
-                    )
-                ),
-                paste0(
-                    ifelse(scatter, vnames$x, vnames$y),
-                    " (",
-                    gsub(
-                        "factor", "categorical",
-                        vartypes[[ifelse(scatter, vnames$x, vnames$y)]]
-                    ),
-                    ")"
-                )
-            )
+        secondary_key <- if (scatter) {
+            "Predictor/explanatory variable"
+        } else {
+            "Secondary variable"
+        }
+        secondary_name <- if (scatter) vnames$x else vnames$y
+        var_pairs[[secondary_key]] <- type_label(secondary_name)
+        var_i18n[[secondary_key]] <- list(
+            label = if (scatter) "plotSummary.header.predictor" else "plotSummary.header.secondary",
+            value = type_ref(secondary_name)
         )
-        secondary_var <- ifelse(scatter, vnames$x, vnames$y)
-        hdr <- c(hdr, list(hdr_row(
-            if (scatter) "plotSummary.header.predictor" else "plotSummary.header.secondary",
-            variable = secondary_var, type = type_of(secondary_var)
-        )))
     }
 
     wg <- c("g1", "g2") %in% names(vnames)
-
     if (is.null(g.levels$g2[1])) {
         wg[2] <- FALSE
     }
-
     if (any(wg)) {
-        mat <- rbind(mat, "")
-        hdr <- c(hdr, list(hdr_row()))
-        mat <- rbind(
-            mat,
-            cbind(
-                ind("Subset by: "),
-                do.call(
-                    paste,
-                    c(
-                        vnames[c("g1", "g2")[wg]],
-                        list(sep = " and ")
-                    )
-                )
-            )
+        var_pairs[["Subset by"]] <- do.call(
+            paste,
+            c(vnames[c("g1", "g2")[wg]], list(sep = " and "))
         )
         subset_vars <- unlist(vnames[c("g1", "g2")[wg]])
-        hdr <- c(hdr, list(
-            if (length(subset_vars) == 2L) {
-                hdr_row("plotSummary.header.subsetByTwo",
-                    g1 = subset_vars[[1]], g2 = subset_vars[[2]])
-            } else {
-                hdr_row("plotSummary.header.subsetBy", variable = subset_vars[[1]])
+        var_i18n[["Subset by"]] <- list(
+            label = "plotSummary.header.subsetBy",
+            ## one variable name needs no key; two are joined with "and"
+            value = if (length(subset_vars) == 2L) {
+                i18n_ref("plotSummary.header.subsetPair",
+                    g1 = subset_vars[[1]], g2 = subset_vars[[2]]
+                )
             }
-        ))
+        )
     }
 
-    mat <- rbind(mat, "", cbind("Total number of observations: ", total.obs))
-    hdr <- c(hdr, list(
-        hdr_row(),
-        hdr_row("plotSummary.header.totalObs", n = as.character(total.obs))
-    ))
+    count_pairs <- list()
+    count_i18n <- list()
+    count_pairs[["Total number of observations"]] <- as.character(total.obs)
+    count_i18n[["Total number of observations"]] <- list(
+        label = "plotSummary.header.totalObs"
+    )
     if (total.missing > 0) {
         allnames <- c("x", "y", "g1", "g2")
         nn <- allnames[allnames %in% names(missing)]
         nn <- nn[sapply(missing[nn], function(m) m > 0)]
-        mat <- rbind(
-            mat,
-            cbind(
-                ind("Number omitted due to missingness: "),
+        count_pairs[["Number omitted due to missingness"]] <- paste0(
+            total.missing,
+            if (length(missing) > 1) {
                 paste0(
-                    total.missing,
-                    if (length(missing) > 1) {
-                        paste0(
-                            " (",
-                            paste(sapply(nn, function(i) {
-                                paste0(missing[[i]], " in ", vnames[[i]])
-                            }), collapse = ", "),
-                            ")"
-                        )
-                    }
+                    " (",
+                    paste(sapply(nn, function(i) {
+                        paste0(missing[[i]], " in ", vnames[[i]])
+                    }), collapse = ", "),
+                    ")"
                 )
-            ),
-            cbind(
-                ind("Total number of observations used: "),
-                total.obs - total.missing
-            )
+            }
         )
-        omitted_items <- if (length(missing) > 1) {
-            lapply(nn, function(i) list(
-                text   = paste0(missing[[i]], " in ", vnames[[i]]),  # English fallback
-                key    = "plotSummary.header.missingIn",
-                values = list(n = as.character(missing[[i]]), variable = vnames[[i]])
-            ))
-        }
-        hdr <- c(hdr, list(
-            if (is.null(omitted_items)) {
-                hdr_row("plotSummary.header.omitted",
-                    n = as.character(total.missing))
-            } else {
-                hdr_row("plotSummary.header.omittedDetail",
-                    n = as.character(total.missing), details = omitted_items)
-            },
-            hdr_row("plotSummary.header.used",
-                n = as.character(total.obs - total.missing))
-        ))
+        count_i18n[["Number omitted due to missingness"]] <- list(
+            label = "plotSummary.header.omitted",
+            ## "23 (12 in height, 11 in armspan)": each item keeps its own key
+            value = if (length(missing) > 1) {
+                i18n_ref("plotSummary.header.omittedDetail",
+                    n = as.character(total.missing),
+                    details = lapply(nn, function(i) {
+                        i18n_item(
+                            paste0(missing[[i]], " in ", vnames[[i]]),
+                            "plotSummary.header.missingIn",
+                            n = as.character(missing[[i]]),
+                            variable = vnames[[i]]
+                        )
+                    })
+                )
+            }
+        )
+        count_pairs[["Total number of observations used"]] <-
+            as.character(total.obs - total.missing)
+        count_i18n[["Total number of observations used"]] <- list(
+            label = "plotSummary.header.used"
+        )
     }
     if (is.survey) {
         des <- attr(obj, "main.design")
-        mat <- rbind(
-            mat,
-            cbind(
-                "Estimated population size: ",
-                paste0(
-                    round(
-                        coef(
-                            svytotal(matrix(rep(1, nrow(des$variables)), ncol = 1), des)
-                        )
+        count_pairs[["Estimated population size"]] <- as.character(
+            round(
+                coef(
+                    svytotal(
+                        matrix(rep(1, nrow(des$variables)), ncol = 1),
+                        des
                     )
                 )
             )
         )
-        hdr <- c(hdr, list(hdr_row("plotSummary.header.populationSize",
-            n = unname(mat[nrow(mat), 2]))))
+        count_i18n[["Estimated population size"]] <- list(
+            label = "plotSummary.header.populationSize"
+        )
     }
-    mat <- cbind(format(mat[, 1], justify = "right"), mat[, 2])
-    header_lines <- apply(mat, 1, function(row) paste0(row, collapse = ""))
-    names(header_lines) <- NULL
-    stopifnot(length(hdr) == length(header_lines))
-    parts <- c(parts, lapply(seq_along(header_lines), function(i) {
-        out_text(header_lines[[i]], .key = hdr[[i]]$key, .values = hdr[[i]]$values)
-    }))
+
+    parts <- c(
+        parts,
+        list(
+            out_kv(var_pairs, .i18n = var_i18n),
+            out_blank(),
+            out_kv(count_pairs, .i18n = count_i18n)
+        )
+    )
 
     ## --- Survey design info ---
     design.list <- NULL
