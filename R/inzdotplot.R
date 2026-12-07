@@ -183,6 +183,15 @@ create.inz.dotplot <- function(obj, hist = FALSE, ...) {
         )
 
         if (!hist) {
+            ## Same row ids scatter sends as `point.order`: original data-frame
+            ## row numbers, in the same order as the sorted x values.
+            src <- if (is_survey(d)) d$variables else d
+            if (is.data.frame(src)) {
+                ids <- suppressWarnings(as.integer(rownames(src)))
+                if (length(ids) == length(x) && !anyNA(ids)) {
+                    ret$id <- ids[order(x)]
+                }
+            }
             ret$y <- unlist(
                 sapply(h$counts[h$counts != 0], function(c) 1:c)
             )
