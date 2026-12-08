@@ -157,14 +157,14 @@ test_that("dot groups stack observed values and keep the box R computed", {
     expect_equal(s$type, "dot")
     expect_equal(s$variables, list(v1 = "sw", v2 = "g"))
     expect_equal(groups[[1L]]$label, "a")
-    expect_equal(groups[[1L]]$points, data.frame(x = c(1, 1, 2)))
+    expect_equal(groups[[1L]]$points, data.frame(id = 1:3, x = c(1, 1, 2)))
     expect_equal(
         groups[[1L]]$boxplot,
         list(min = 1, q1 = 1, median = 1, q3 = 1.5, max = 2)
     )
     expect_equal(
         groups[[2L]]$points,
-        data.frame(x = c(5, 5, 5, 6))
+        data.frame(id = 4:7, x = c(5, 5, 5, 6))
     )
     expect_false(is.null(groups[[2L]]$boxplot))
 })
@@ -182,6 +182,13 @@ test_that("dot sends colby beside each stacked point", {
     expect_equal(pts$x, c(1, 2, 3))
     expect_s3_class(pts$colby, "factor")
     expect_equal(as.character(pts$colby), c("B", "A", "B"))
+})
+
+test_that("dot ids follow the sorted points and skip missing rows", {
+    d <- data.frame(sw = c(3, 1, NA, 2))
+    pts <- as_plot(iNZightPlot(sw, data = d))$panels[[1L]]$groups[[1L]]$points
+
+    expect_equal(pts, data.frame(id = c(2L, 4L, 1L), x = c(1, 2, 3)))
 })
 
 test_that("one-way dot omits the group label", {

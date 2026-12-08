@@ -265,7 +265,6 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
     parts <- list()
 
     ## --- Title ---
-    title_key <- NULL
     title_text <- switch(summary.type,
         "summary" =
             paste0(
@@ -281,9 +280,18 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                 )
             )
     )
-    if (summary.type == "summary" && !is.survey) {
-        title_key <- "plotSummary.title"
-    }
+    title_key <- switch(summary.type,
+        "summary" = if (is.survey) {
+            "plotSummary.titleSurvey"
+        } else {
+            "plotSummary.title"
+        },
+        "inference" = if (isTRUE(bs)) {
+            "plotSummary.inferenceTitle.bootstrap"
+        } else {
+            "plotSummary.inferenceTitle.normal"
+        }
+    )
     parts <- c(parts, list(out_h1(title_text, width, .key = title_key)))
 
     ## --- Header metadata ---
@@ -302,7 +310,18 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
         )
     }
 
+    ## "height (numeric)" -> {{variable}} ($t(plotSummary.varType.{{type}}))
+    type_ref <- function(name) {
+        i18n_ref("plotSummary.header.variableType",
+            variable = name,
+            type = gsub("factor", "categorical", vartypes[[name]])
+        )
+    }
+
+    ## var_i18n / count_i18n run parallel to var_pairs / count_pairs:
+    ## list(label = key, value = i18n_ref(...) or NULL) for each pair
     var_pairs <- list()
+    var_i18n <- list()
     primary_key <- if (scatter) {
         "Response/outcome variable"
     } else {
@@ -310,6 +329,10 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
     }
     primary_name <- if (scatter) vnames$y else vnames$x
     var_pairs[[primary_key]] <- type_label(primary_name)
+    var_i18n[[primary_key]] <- list(
+        label = if (scatter) "plotSummary.header.response" else "plotSummary.header.primary",
+        value = type_ref(primary_name)
+    )
 
     if ("y" %in% names(vnames)) {
         secondary_key <- if (scatter) {
@@ -319,6 +342,10 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
         }
         secondary_name <- if (scatter) vnames$x else vnames$y
         var_pairs[[secondary_key]] <- type_label(secondary_name)
+        var_i18n[[secondary_key]] <- list(
+            label = if (scatter) "plotSummary.header.predictor" else "plotSummary.header.secondary",
+            value = type_ref(secondary_name)
+        )
     }
 
     wg <- c("g1", "g2") %in% names(vnames)
@@ -330,10 +357,24 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
             paste,
             c(vnames[c("g1", "g2")[wg]], list(sep = " and "))
         )
+        subset_vars <- unlist(vnames[c("g1", "g2")[wg]])
+        var_i18n[["Subset by"]] <- list(
+            label = "plotSummary.header.subsetBy",
+            ## one variable name needs no key; two are joined with "and"
+            value = if (length(subset_vars) == 2L) {
+                i18n_ref("plotSummary.header.subsetPair",
+                    g1 = subset_vars[[1]], g2 = subset_vars[[2]]
+                )
+            }
+        )
     }
 
     count_pairs <- list()
+    count_i18n <- list()
     count_pairs[["Total number of observations"]] <- as.character(total.obs)
+    count_i18n[["Total number of observations"]] <- list(
+        label = "plotSummary.header.totalObs"
+    )
     if (total.missing > 0) {
         allnames <- c("x", "y", "g1", "g2")
         nn <- allnames[allnames %in% names(missing)]
@@ -350,8 +391,28 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                 )
             }
         )
+        count_i18n[["Number omitted due to missingness"]] <- list(
+            label = "plotSummary.header.omitted",
+            ## "23 (12 in height, 11 in armspan)": each item keeps its own key
+            value = if (length(missing) > 1) {
+                i18n_ref("plotSummary.header.omittedDetail",
+                    n = as.character(total.missing),
+                    details = lapply(nn, function(i) {
+                        i18n_item(
+                            paste0(missing[[i]], " in ", vnames[[i]]),
+                            "plotSummary.header.missingIn",
+                            n = as.character(missing[[i]]),
+                            variable = vnames[[i]]
+                        )
+                    })
+                )
+            }
+        )
         count_pairs[["Total number of observations used"]] <-
             as.character(total.obs - total.missing)
+        count_i18n[["Total number of observations used"]] <- list(
+            label = "plotSummary.header.used"
+        )
     }
     if (is.survey) {
         des <- attr(obj, "main.design")
@@ -365,14 +426,17 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                 )
             )
         )
+        count_i18n[["Estimated population size"]] <- list(
+            label = "plotSummary.header.populationSize"
+        )
     }
 
     parts <- c(
         parts,
         list(
-            out_kv(var_pairs),
+            out_kv(var_pairs, .i18n = var_i18n),
             out_blank(),
-            out_kv(count_pairs)
+            out_kv(count_pairs, .i18n = count_i18n)
         )
     )
 
@@ -382,21 +446,24 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
         tmpdesign <- attr(object, "main.design")
         tmpdesign$call <- NULL
         design_output <- capture.output(print(tmpdesign))
-        design_lines <- character()
+        design_parts <- list()
         for (o in design_output) {
             if (o != "NULL") {
-                design_lines <- c(
-                    design_lines,
-                    ind(gsub("Call: NULL", "Replicate weights design", o))
-                )
+                line <- ind(gsub("Call: NULL", "Replicate weights design", o))
+                if (identical(trimws(o), "Call: NULL")) {
+                    line <- out_text(line, .key = "plotSummary.survey.replicateWeights")
+                }
+                design_parts <- c(design_parts, list(line))
             }
         }
         design.list <- attr(object, "design")
         if (!is.null(tmpdesign$postStrata)) {
-            design_lines <- c(design_lines, ind("(calibrated)"))
+            design_parts <- c(design_parts, list(
+                out_text(ind("(calibrated)"), .key = "plotSummary.survey.calibrated")
+            ))
         }
 
-        parts <- c(parts, list(out_rule("-", width), design_lines))
+        parts <- c(parts, list(out_rule("-", width)), design_parts)
     }
 
     parts <- c(parts, list(out_rule("=", width), out_blank()))
@@ -433,9 +500,11 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
         if (this != "all") {
             parts <- c(parts, list(
                 out_rule("=", width),
-                paste0(
+                out_text(
                     ind("For the subset where ", 5),
-                    vnames$g2, " = ", this
+                    vnames$g2, " = ", this,
+                    .key = "plotSummary.subsetWhere",
+                    .values = list(variable = vnames$g2, level = this)
                 )
             ))
         }
@@ -454,60 +523,79 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
 
             m <- mantelhaen.test(g1.arr)
 
+            cmh_method_keys <- c(
+                "Mantel-Haenszel chi-squared test with continuity correction" =
+                    "plotSummary.cmh.method.mantelHaenszel",
+                "Mantel-Haenszel chi-squared test without continuity correction" =
+                    "plotSummary.cmh.method.mantelHaenszelNoCorrection",
+                "Cochran-Mantel-Haenszel test" =
+                    "plotSummary.cmh.method.cochranMantelHaenszel"
+            )
+            stat_values <- list(
+                statistic = names(m$statistic),
+                value = sprintf("%.2f", m$statistic),
+                df = sprintf("%d", m$parameter),
+                p = sprintf("%f", m$p.value)
+            )
+            cmh_parts <- list(
+                out_text(m$method, ":",
+                    .key = if (m$method %in% names(cmh_method_keys)) {
+                        cmh_method_keys[[m$method]]
+                    }
+                ),
+                out_text(
+                    sprintf("  %s = %s, df = %s, p = %s",
+                        stat_values$statistic, stat_values$value,
+                        stat_values$df, stat_values$p),
+                    .key = "plotSummary.cmh.statistic",
+                    .values = stat_values
+                )
+            )
             if (all(dim(g1.arr)[1:2] == 2)) {
-                cmh.stat <- c(
-                    m$method,
-                    ":\n",
-                    sprintf(
-                        "  %s = %.2f, df = %d, p = %f\n",
-                        names(m$statistic),
-                        m$statistic,
-                        m$parameter,
-                        m$p.value
-                    ),
-                    ifelse(
-                        m$estimate == 0,
-                        "  Common odds ratio unable to be estimated\n",
-                        sprintf(
-                            "  Common odds ratio: %.2f (95%% CI: %.2f, %.2f)\n",
-                            m$estimate,
-                            m$conf.int[1],
-                            m$conf.int[2]
-                        )
+                ## NA/NaN estimate (e.g. an empty stratum) previously printed "NA"
+                if (is.na(m$estimate) || m$estimate == 0) {
+                    or_node <- out_text("  Common odds ratio unable to be estimated",
+                        .key = "plotSummary.cmh.oddsRatioUnavailable")
+                } else {
+                    or_values <- list(
+                        or = sprintf("%.2f", m$estimate),
+                        lower = sprintf("%.2f", m$conf.int[1]),
+                        upper = sprintf("%.2f", m$conf.int[2])
                     )
-                )
-            } else {
-                cmh.stat <- c(
-                    m$method,
-                    ":\n",
-                    sprintf(
-                        "  %s = %.2f, df = %d, p = %f\n",
-                        names(m$statistic),
-                        m$statistic,
-                        m$parameter,
-                        m$p.value
+                    or_node <- out_text(
+                        sprintf("  Common odds ratio: %s (95%% CI: %s, %s)",
+                            or_values$or, or_values$lower, or_values$upper),
+                        .key = "plotSummary.cmh.oddsRatio",
+                        .values = or_values
                     )
-                )
+                }
+                cmh_parts <- c(cmh_parts, list(or_node))
             }
 
-            parts <- c(parts, list(paste0(cmh.stat, collapse = "")))
+            parts <- c(parts, cmh_parts, list(out_blank())) # out_blank() = old final "\n"
         }
 
         for (o in names(obj[[this]])) {
             pl <- obj[[this]][[o]]
 
             xtype <- vartypes[[vnames$x]]
+            header_shape <- NULL
+            ## subset is always sent: i18next prints a missing {{subset}} literally
+            header_values <- list(x = vnames$x, subset = "")
             header <- switch(xtype,
                 "numeric" = {
                     if ("y" %in% names(vnames)) {
+                        header_values$y <- vnames$y
                         switch(vartypes[[vnames$y]],
                             "numeric" = {
+                                header_shape <- "numericVsNumeric"
                                 sprintf(
                                     "%s of %s versus %s",
                                     stype, vnames$y, vnames$x
                                 )
                             },
                             "factor" = {
+                                header_shape <- "numericByFactor"
                                 sprintf(
                                     "%s of %s by %s",
                                     stype, vnames$x, vnames$y
@@ -515,11 +603,13 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                             }
                         )
                     } else {
+                        header_shape <- "numeric"
                         sprintf("%s of %s", stype, vnames$x)
                     }
                 },
                 "factor" = {
                     if ("y" %in% names(vnames)) {
+                        header_values$y <- vnames$y
                         switch(vartypes[[vnames$y]],
                             "numeric" = {
                                 sprintf(
@@ -528,35 +618,50 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                                 )
                             },
                             "factor" = {
+                                header_shape <- "factorByFactor"
+                                x_axis <- switch(table.direction,
+                                    vertical = "rows",
+                                    horizontal = "columns")
+                                y_axis <- switch(table.direction,
+                                    vertical = "columns",
+                                    horizontal = "rows")
+                                header_values$xAxis <- x_axis
+                                header_values$yAxis <- y_axis
                                 sprintf(
                                     "%s of the distribution of %s (%s) by %s (%s)",
-                                    stype,
-                                    vnames$x,
-                                    switch(table.direction,
-                                        vertical = "rows",
-                                        horizontal = "columns"
-                                    ),
-                                    vnames$y,
-                                    switch(table.direction,
-                                        vertical = "columns",
-                                        horizontal = "rows"
-                                    )
+                                    stype, vnames$x, x_axis, vnames$y, y_axis
                                 )
                             }
                         )
                     } else {
+                        header_shape <- "factor"
                         sprintf("%s of the distribution of %s", stype, vnames$x)
                     }
                 }
             )
+            header_key <- if (!is.null(header_shape)) {
+                paste0("plotSummary.section.", summary.type, ".", header_shape)
+            }
 
             if (o != "all") {
                 parts <- c(parts, list(out_rule("-", width)))
-                header <- paste0(header, ", for ", vnames$g1, " = ", o)
+                suffix <- paste0(", for ", vnames$g1, " = ", o)
+                header <- paste0(header, suffix)
+                header_values$subset <- list(list(
+                    text = suffix,  # English fallback
+                    key = "plotSummary.section.forLevel",
+                    values = list(g1 = vnames$g1, level = o)
+                ))
             }
             header <- paste0(header, ":")
 
-            parts <- c(parts, list(out_h2(header), out_blank()))
+            parts <- c(parts, list(
+                out_h2(header,
+                    .key = header_key,
+                    .values = if (!is.null(header_key)) header_values
+                ),
+                out_blank()
+            ))
 
             pl.design <- if (is.survey) design.list[[this]][[o]] else NULL
 
@@ -622,7 +727,7 @@ summary.inzdata <- function(object, des, width = 100, ...) {
             )
         )
         num_section <- out_group(
-            out_h2("Numeric variables:"),
+            out_h2("Numeric variables:", .key = "plotSummary.inzdata.numericVariables"),
             out_blank(),
             out_table(num_mat,
                 col_headers = c("min", "max", "n. missing"),
@@ -648,7 +753,7 @@ summary.inzdata <- function(object, des, width = 100, ...) {
         )
         cat_section <- out_group(
             out_blank(),
-            out_h2("Categorical variables:"),
+            out_h2("Categorical variables:", .key = "plotSummary.inzdata.categoricalVariables"),
             out_blank(),
             out_table(cat_mat,
                 col_headers = c("n. categories", "n. missing"),
@@ -658,10 +763,17 @@ summary.inzdata <- function(object, des, width = 100, ...) {
         )
     }
 
+    has_name <- !is.null(attr(object, "name", exact = TRUE))
     doc <- out_doc(
         out_h1(
             sprintf("iNZight summary of %s", dataset_name),
-            width
+            width,
+            .key = if (has_name) {
+                "plotSummary.inzdata.title"
+            } else {
+                "plotSummary.inzdata.titleUnnamed"
+            },
+            .values = if (has_name) list(name = dataset_name)
         ),
         out_kv(
             "Number of observations (rows)" = nrow(object),

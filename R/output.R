@@ -169,6 +169,19 @@ out_with_i18n <- function(node, key = NULL, values = NULL) {
     node
 }
 
+## A translation key and its named values: i18n_ref("a.b", n = "3").
+## Used by the .i18n arguments of out_kv(), out_test() and friends.
+i18n_ref <- function(key, ...) {
+    values <- list(...)
+    list(key = key, values = if (length(values) > 0L) values else NULL)
+}
+
+## One item of a list value (like "details" in the missing-value header):
+## the English text, plus the key and values that translate it.
+i18n_item <- function(text, key, ...) {
+    c(list(text = text), i18n_ref(key, ...))
+}
+
 out_text <- function(..., .bold = FALSE, .italic = FALSE,
                      .colour = NULL, .css_class = NULL,
                      .key = NULL, .values = NULL) {
@@ -294,14 +307,18 @@ format_plain.out_doc <- function(x, ...) {
     }))
 }
 
-out_kv <- function(..., indent = 3L) {
+out_kv <- function(..., indent = 3L, .i18n = NULL) {
     args <- list(...)
     if (length(args) == 1L && is.list(args[[1]])) {
         pairs <- args[[1]]
     } else {
         pairs <- args
     }
-    out_node("kv", pairs = pairs, indent = as.integer(indent))
+    if (!is.null(.i18n)) stopifnot(length(.i18n) == length(pairs))
+    node <- out_node("kv", pairs = pairs, indent = as.integer(indent))
+    ## list(label = key, value = i18n_ref(...) or NULL) per pair
+    if (!is.null(.i18n)) node$.i18n <- unname(.i18n)
+    node
 }
 
 #' @exportS3Method format_plain out_kv

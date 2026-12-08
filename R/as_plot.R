@@ -291,7 +291,11 @@ panel_dot <- function(panel, ctx, hist) {
             }
         } else {
             xs <- if (is.null(tp)) numeric() else as.numeric(tp$x)
-            point_cols <- list(x = xs)
+            point_cols <- list()
+            if (!is.null(tp) && !is.null(tp$id)) {
+                point_cols$id <- as.integer(tp$id)
+            }
+            point_cols$x <- xs
             if (!is.null(tp) && !is.null(tp$colby)) {
                 point_cols$colby <- col_column(tp$colby)
             }
