@@ -2,6 +2,69 @@ inference <- function(object, ...) {
     UseMethod("inference")
 }
 
+## --- translation helpers -----------------------------------------------------
+## Text nodes keep R's English text (plain output and fallback) and carry a
+## key under "inference.*" that the app translates. See the inference section
+## of app/src/locales/*/common.json.
+
+## "two.sided" etc. as a key id (key paths cannot contain ".")
+hyp_relation <- function(alternative) {
+    switch(alternative,
+        "two.sided" = "notEqual",
+        alternative
+    )
+}
+
+## i18n_item() with English text, or a bare i18n_ref() when text is NULL
+## (out_test() hypotheses, whose English is already in the node).
+hyp_ref <- function(text, key, ...) {
+    if (is.null(text)) i18n_ref(key, ...) else i18n_item(text, key, ...)
+}
+
+## "true mean is greater than 5": subject is a key under
+## inference.hypothesis.subject, relation "equal" or hyp_relation().
+hyp_compare <- function(text, subject, relation, value, ...) {
+    hyp_ref(text, "inference.hypothesis.compare",
+        subject = subject, relation = relation,
+        value = as.character(value), ...
+    )
+}
+
+## A fixed hypothesis statement, e.g. "true group means are all equal"
+hyp_statement <- function(text, statement, ...) {
+    hyp_ref(text, paste0("inference.hypothesis.", statement), ...)
+}
+
+## "          Null Hypothesis: ..." / "   Alternative Hypothesis: ..." lines;
+## the statement is sent as a one-item list so it is translated in place.
+out_hyp_line <- function(prefix, item, which = c("null", "alternative")) {
+    which <- match.arg(which)
+    out_text(paste0(prefix, item$text),
+        .key = paste0("inference.hypothesis.", which, "Line"),
+        .values = list(hypothesis = list(item))
+    )
+}
+
+## "= 0.0123" or "< 0.0001": the p-value as it follows "p-value "
+p_value_text <- function(p, formatted) {
+    paste0(if (p < 2.2e-16) "" else "= ", formatted)
+}
+
+## Proportion and chi-square tests print: name, statistic line, then the
+## hypotheses. Each argument is an i18n_item() (English text + key).
+out_hypothesis_block <- function(name, statistic, null_hyp, alt_hyp) {
+    node <- function(item) out_text(item$text, .key = item$key, .values = item$values)
+    list(
+        node(name),
+        out_text(""),
+        node(statistic),
+        out_text(""),
+        out_hyp_line("          Null Hypothesis: ", null_hyp, "null"),
+        out_hyp_line("   Alternative Hypothesis: ", alt_hyp, "alternative"),
+        out_text("")
+    )
+}
+
 
 #' @export
 inference.inzdot <- function(object, des, bs, opts, class, width,
@@ -10,12 +73,14 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
     inf <- object$inference.info
 
     if (is.character(inf)) {
-        return(out_text("Sample too small to get inference"))
+        return(out_text("Sample too small to get inference",
+            .key = "inference.errors.sampleTooSmall"))
     }
 
     if (is.null(inf[[1]]$conf)) {
         warning("Please specify `inference.type = conf` to get inference information.")
-        return(out_text("No inference information available. Sample size too small?"))
+        return(out_text("No inference information available. Sample size too small?",
+            .key = "inference.errors.noInformationSmallSample"))
     }
 
     is.survey <- !is.null(des)
@@ -39,12 +104,14 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
         bootstrap = bs,
         by_factor = byFactor,
         factor_names = if (byFactor) names(toplot) else NULL,
-        digits = digits
+        digits = digits,
+        estimate_key = if (is.survey) "populationMean" else "mean"
     )
 
     if (bs) {
         if (is.survey) {
-            return(out_text("Bootstrap inference not yet implemented for survey data."))
+            return(out_text("Bootstrap inference not yet implemented for survey data.",
+                .key = "inference.errors.bootstrapSurvey"))
         }
 
         med_mat <- inf$median$conf[, c("mean", "lower", "upper"), drop = FALSE]
@@ -58,7 +125,8 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
             bootstrap = TRUE,
             by_factor = byFactor,
             factor_names = if (byFactor) names(toplot) else NULL,
-            digits = digits
+            digits = digits,
+            estimate_key = "median"
         )
 
         iqr_mat <- inf$iqr$conf[, c("mean", "lower", "upper"), drop = FALSE]
@@ -76,7 +144,8 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
             bootstrap = TRUE,
             by_factor = byFactor,
             factor_names = if (byFactor) names(toplot) else NULL,
-            digits = digits
+            digits = digits,
+            estimate_key = "iqr"
         )
     }
 
@@ -101,6 +170,13 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                 }
 
                 if (!inherits(test.out, "try-error")) {
+                    test_name_ref <- if (is.survey) {
+                        i18n_ref("inference.test.designBased", test = "twoSample")
+                    } else if (hypothesis$var.equal) {
+                        i18n_ref("inference.test.equalVariance")
+                    } else {
+                        i18n_ref("inference.test.welch")
+                    }
                     test_name <- if (is.survey) {
                         "Design-based Two Sample T-test"
                     } else {
@@ -127,25 +203,32 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                         sn <- sapply(toplot, function(d) length(d$x))
                         var.pooled <- sum((sn - 1) * svar) / sum(sn - 1)
                         fpval <- format_pval(ftest$p.value, opts)
-                        extras <- c(
-                            paste0(
-                                "          Pooled Variance: ",
-                                format(var.pooled, digits = 5)
+                        fstat <- format(ftest$statistic, digits = 5)
+                        fdf <- format(ftest$parameter, digits = 5)
+                        fp <- paste0(if (startsWith(fpval, "<")) "" else "= ", fpval)
+                        pooled <- format(var.pooled, digits = 5)
+                        extras <- list(
+                            i18n_item(
+                                paste0("          Pooled Variance: ", pooled),
+                                "inference.test.pooledVariance",
+                                value = pooled
                             ),
                             "",
-                            "F-test for equal variance [NOTE: very sensitive to non-normality]",
+                            i18n_item(
+                                "F-test for equal variance [NOTE: very sensitive to non-normality]",
+                                "inference.test.fTest"
+                            ),
                             "",
-                            paste0(
-                                "   F = ",
-                                format(ftest$statistic, digits = 5),
-                                ", df = ",
-                                paste(
-                                    format(ftest$parameter, digits = 5),
-                                    collapse = " and "
+                            i18n_item(
+                                paste0(
+                                    "   F = ", fstat,
+                                    ", df = ", paste(fdf, collapse = " and "),
+                                    ", p-value ", fp
                                 ),
-                                ", p-value ",
-                                if (startsWith(fpval, "<")) "" else "= ",
-                                fpval
+                                "inference.test.fLine",
+                                statistic = fstat,
+                                df1 = unname(fdf[1]), df2 = unname(fdf[2]),
+                                p = fp
                             )
                         )
                     }
@@ -165,7 +248,15 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                             alt_text, " ", test.out$null.value
                         ),
                         extras = extras,
-                        opts = opts
+                        opts = opts,
+                        .i18n = list(
+                            name = test_name_ref,
+                            null_hyp = hyp_compare(NULL, "meanDifference",
+                                "equal", unname(test.out$null.value)),
+                            alt_hyp = hyp_compare(NULL, "meanDifference",
+                                hyp_relation(test.out$alternative),
+                                unname(test.out$null.value))
+                        )
                     )
                 }
             }
@@ -210,16 +301,19 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                 Fval <- fstat$Ftest[1]
                 Fdf <- c(fstat$df, fstat$ddf)
                 fpval <- fstat$p[1]
+                Fvar <- if (is.numeric(des$variables$x)) vn$y else vn$x
                 Fname <- sprintf(
                     "Wald test for %s (ANOVA equivalent for survey design)",
-                    if (is.numeric(des$variables$x)) vn$y else vn$x
+                    Fvar
                 )
+                Fname_ref <- i18n_ref("inference.test.wald", variable = Fvar)
             } else {
                 fstat <- summary(fit)$fstatistic
                 Fval <- fstat[1]
                 Fdf <- fstat[2:3]
                 fpval <- pf(fstat[1], fstat[2], fstat[3], lower.tail = FALSE)
                 Fname <- "One-way Analysis of Variance (ANOVA F-test)"
+                Fname_ref <- i18n_ref("inference.test.anova")
             }
 
             parts[[length(parts) + 1L]] <- out_blank()
@@ -230,7 +324,12 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                 p_value = fpval,
                 null_hyp = "true group means are all equal",
                 alt_hyp = "true group means are not all equal",
-                opts = opts
+                opts = opts,
+                .i18n = list(
+                    name = Fname_ref,
+                    null_hyp = hyp_statement(NULL, "groupMeansEqual"),
+                    alt_hyp = hyp_statement(NULL, "groupMeansDiffer")
+                )
             )
         }
 
@@ -275,7 +374,12 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                     factor_names = paste0(
                         names(toplot)[1], " - ", names(toplot)[2]
                     ),
-                    digits = digits
+                    digits = digits,
+                    estimate_key = if (is.survey) {
+                        "populationMeanDifference"
+                    } else {
+                        "meanDifference"
+                    }
                 )
             }
         } else if (length(toplot) > 2) {
@@ -325,14 +429,22 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                     mat
                 )
 
-                parts[[length(parts) + 1L]] <- out_text(sprintf(
-                    "Pairwise differences in %sgroup means with %s%s Confidence Intervals and P-values",
-                    if (is.survey) "population " else "",
-                    ci.width * 100,
-                    "%"
-                ))
                 parts[[length(parts) + 1L]] <- out_text(
-                    "(The CIs and P-values have been adjusted for multiple comparisons)"
+                    sprintf(
+                        "Pairwise differences in %sgroup means with %s%s Confidence Intervals and P-values",
+                        if (is.survey) "population " else "",
+                        ci.width * 100,
+                        "%"
+                    ),
+                    .key = "inference.pairwiseMeans",
+                    .values = c(
+                        list(estimate = if (is.survey) "populationMean" else "mean"),
+                        ci_values(ci.width)
+                    )
+                )
+                parts[[length(parts) + 1L]] <- out_text(
+                    "(The CIs and P-values have been adjusted for multiple comparisons)",
+                    .key = "inference.note.adjusted"
                 )
                 parts[[length(parts) + 1L]] <- out_blank()
                 parts[[length(parts) + 1L]] <- out_table_pairwise(
@@ -342,15 +454,26 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
                     indent = 1L
                 )
                 parts[[length(parts) + 1L]] <- out_blank()
-                parts[[length(parts) + 1L]] <- out_text(
-                    "          Null Hypothesis: true difference in group means is zero"
+                parts[[length(parts) + 1L]] <- out_hyp_line(
+                    "          Null Hypothesis: ",
+                    hyp_statement(
+                        "true difference in group means is zero",
+                        "noGroupMeanDifference"
+                    ),
+                    "null"
                 )
-                parts[[length(parts) + 1L]] <- out_text(
-                    "   Alternative Hypothesis: true difference in group means is not zero"
+                parts[[length(parts) + 1L]] <- out_hyp_line(
+                    "   Alternative Hypothesis: ",
+                    hyp_statement(
+                        "true difference in group means is not zero",
+                        "groupMeanDifference"
+                    ),
+                    "alternative"
                 )
             } else {
                 parts[[length(parts) + 1L]] <- out_text(
-                    "Unable to compute confidence intervals and p-values."
+                    "Unable to compute confidence intervals and p-values.",
+                    .key = "inference.errors.noIntervals"
                 )
             }
         }
@@ -383,7 +506,17 @@ inference.inzdot <- function(object, des, bs, opts, class, width,
             alt_hyp = paste0(
                 "true mean is ", alt_text, " ", hypothesis$value
             ),
-            opts = opts
+            opts = opts,
+            .i18n = list(
+                name = if (is.survey) {
+                    i18n_ref("inference.test.designBased", test = "oneSample")
+                } else {
+                    i18n_ref("inference.test.oneSample")
+                },
+                null_hyp = hyp_compare(NULL, "mean", "equal", hypothesis$value),
+                alt_hyp = hyp_compare(NULL, "mean",
+                    hyp_relation(test.out$alternative), hypothesis$value)
+            )
         )
     }
 
@@ -496,15 +629,32 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
     }
 
     if (is.null(inf$conf)) {
-        return("Unable to obtain inference information.")
+        return(out_text("Unable to obtain inference information.",
+            .key = "inference.errors.noInformation"))
     }
 
     if (bs & sum(object$tab) < 10) {
-        return("Not enough data to perform bootstraps.")
+        return(out_text("Not enough data to perform bootstraps.",
+            .key = "inference.errors.bootstrapTooFew"))
     }
 
     twoway <- nrow(phat) > 1
     alpha <- 1 - (1 - ci.width) / 2
+
+    ## "true proportion of travel = bike is (not equal to) 0.5"
+    proportion_hyp <- function(relation) {
+        relation_text <- switch(relation,
+            equal = "",
+            notEqual = "not equal to ",
+            paste(relation, "than ")
+        )
+        hyp_compare(
+            sprintf("true proportion of %s = %s is %s%s",
+                vn$x, colnames(object$tab)[1], relation_text, hypothesis$value),
+            "proportion", relation, hypothesis$value,
+            variable = vn$x, level = colnames(object$tab)[1]
+        )
+    }
 
     if (!is.null(hypothesis) && !bs) {
         HypOut <- switch(hypothesis$test,
@@ -527,37 +677,19 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
                             )
                         )
 
-                        HypOut <- c(
-                            "One-sample test of a proportion",
-                            "",
-                            sprintf(
-                                "   Z-score = %s, p-value %s%s",
-                                format(signif(prtest$statistic, 5)),
-                                ifelse(prtest$p.value < 2.2e-16, "", "= "),
-                                format_pval(prtest$p.value, opts, digits = 5)
+                        z <- format(signif(prtest$statistic, 5))
+                        pz <- p_value_text(prtest$p.value,
+                            format_pval(prtest$p.value, opts, digits = 5))
+                        HypOut <- out_hypothesis_block(
+                            name = i18n_item("One-sample test of a proportion",
+                                "inference.test.proportion"),
+                            statistic = i18n_item(
+                                sprintf("   Z-score = %s, p-value %s", z, pz),
+                                "inference.test.zLine", z = z, p = pz
                             ),
-                            "",
-                            sprintf(
-                                "          Null Hypothesis: %s",
-                                sprintf(
-                                    "true proportion of %s = %s is %s",
-                                    vn$x, colnames(object$tab)[1],
-                                    hypothesis$value
-                                )
-                            ),
-                            sprintf(
-                                "   Alternative Hypothesis: %s",
-                                sprintf(
-                                    "true proportion of %s = %s is %s %s",
-                                    vn$x, colnames(object$tab)[1],
-                                    ifelse(hypothesis$alternative == "two.sided",
-                                        "not equal to",
-                                        paste(hypothesis$alternative, "than")
-                                    ),
-                                    hypothesis$value
-                                )
-                            ),
-                            ""
+                            null_hyp = proportion_hyp("equal"),
+                            alt_hyp = proportion_hyp(
+                                hyp_relation(hypothesis$alternative))
                         )
                     } else {
                         HypOut <- NULL
@@ -589,52 +721,36 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
                             )
                         }
 
-                        HypOut <- c(
-                            sprintf(
-                                "%s",
-                                ifelse(hypothesis$use.exact,
-                                    "Exact binomial test",
-                                    "One-sample test of a proportion"
-                                )
-                            ),
-                            "",
-                            sprintf(
-                                "   %s, p-value %s%s",
-                                ifelse(hypothesis$use.exact,
+                        pz <- p_value_text(prtest$p.value,
+                            format_pval(prtest$p.value, opts, digits = 5))
+                        HypOut <- out_hypothesis_block(
+                            name = if (hypothesis$use.exact) {
+                                i18n_item("Exact binomial test", "inference.test.binomial")
+                            } else {
+                                i18n_item("One-sample test of a proportion",
+                                    "inference.test.proportion")
+                            },
+                            statistic = if (hypothesis$use.exact) {
+                                i18n_item(
                                     sprintf(
-                                        "Number of successes = %s, number of trials = %s",
-                                        prtest$statistic, prtest$parameter
+                                        "   Number of successes = %s, number of trials = %s, p-value %s",
+                                        prtest$statistic, prtest$parameter, pz
                                     ),
-                                    sprintf(
-                                        "Z-score = %s",
-                                        format(signif(prtest$statistic, 5))
-                                    )
-                                ),
-                                ifelse(prtest$p.value < 2.2e-16, "", "= "),
-                                format_pval(prtest$p.value, opts, digits = 5)
-                            ),
-                            "",
-                            sprintf(
-                                "          Null Hypothesis: %s",
-                                sprintf(
-                                    "true proportion of %s = %s is %s",
-                                    vn$x, colnames(object$tab)[1],
-                                    hypothesis$value
+                                    "inference.test.binomialLine",
+                                    successes = unname(prtest$statistic),
+                                    trials = unname(prtest$parameter),
+                                    p = pz
                                 )
-                            ),
-                            sprintf(
-                                "   Alternative Hypothesis: %s",
-                                sprintf(
-                                    "true proportion of %s = %s is %s %s",
-                                    vn$x, colnames(object$tab)[1],
-                                    ifelse(hypothesis$alternative == "two.sided",
-                                        "not equal to",
-                                        paste(hypothesis$alternative, "than")
-                                    ),
-                                    hypothesis$value
+                            } else {
+                                z <- format(signif(prtest$statistic, 5))
+                                i18n_item(
+                                    sprintf("   Z-score = %s, p-value %s", z, pz),
+                                    "inference.test.zLine", z = z, p = pz
                                 )
-                            ),
-                            ""
+                            },
+                            null_hyp = proportion_hyp("equal"),
+                            alt_hyp = proportion_hyp(
+                                hyp_relation(hypothesis$alternative))
                         )
                     } else {
                         HypOut <- NULL
@@ -667,14 +783,24 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
                 if (inherits(chi2, "try-error")) {
                     HypOut <- NULL
                 } else {
-                    piece1 <- ifelse(twoway,
-                        sprintf("distribution of %s does not depend on %s", vn$x, vn$y),
-                        "true proportions in each category are equal"
-                    )
-                    piece2 <- ifelse(twoway,
-                        sprintf("distribution of %s changes with %s", vn$x, vn$y),
-                        "true proportions in each category are not equal"
-                    )
+                    piece1 <- if (twoway) {
+                        hyp_statement(
+                            sprintf("distribution of %s does not depend on %s", vn$x, vn$y),
+                            "independent", x = vn$x, y = vn$y
+                        )
+                    } else {
+                        hyp_statement("true proportions in each category are equal",
+                            "proportionsEqual")
+                    }
+                    piece2 <- if (twoway) {
+                        hyp_statement(
+                            sprintf("distribution of %s changes with %s", vn$x, vn$y),
+                            "dependent", x = vn$x, y = vn$y
+                        )
+                    } else {
+                        hyp_statement("true proportions in each category are not equal",
+                            "proportionsDiffer")
+                    }
 
                     chi2out <- ""
                     simpval <- ""
@@ -682,39 +808,49 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
                         chi2out <- " (since some expected counts < 5)"
                     }
                     if (!is.null(chi2sim)) {
-                        simpval <- sprintf(
-                            "\n   Simulated p-value%s %s%s",
-                            chi2out,
-                            ifelse(chi2sim$p.value < 2.2e-16, "", "= "),
-                            format_pval(chi2sim$p.value, opts, digits = 5)
-                        )
+                        psim <- p_value_text(chi2sim$p.value,
+                            format_pval(chi2sim$p.value, opts, digits = 5))
+                        simpval <- sprintf("\n   Simulated p-value%s %s", chi2out, psim)
                     }
 
-                    HypOut <- c(
-                        sprintf(
-                            "Chi-square test for equal %s",
-                            ifelse(twoway, "distributions", "proportions")
+                    chi_stat <- format(signif(chi2$statistic, 5))
+                    chi_df <- sprintf("%.4g", chi2$parameter)
+                    chi_p <- p_value_text(chi2$p.value,
+                        format_pval(chi2$p.value, opts, digits = 5))
+                    chi_key <- if (is.null(chi2sim)) {
+                        "chiSquareLine"
+                    } else if (nzchar(chi2out)) {
+                        "chiSquareSimulatedSmallLine"
+                    } else {
+                        "chiSquareSimulatedLine"
+                    }
+                    chi_values <- list(
+                        statistic = chi_stat,
+                        ## survey tests have two df: a list reads "a and b"
+                        df = if (length(chi_df) > 1L) as.list(unname(chi_df)) else unname(chi_df),
+                        p = chi_p
+                    )
+                    if (!is.null(chi2sim)) chi_values$simulatedP <- psim
+
+                    HypOut <- out_hypothesis_block(
+                        name = i18n_item(
+                            sprintf("Chi-square test for equal %s",
+                                ifelse(twoway, "distributions", "proportions")),
+                            paste0("inference.test.chiSquare.",
+                                if (twoway) "distributions" else "proportions")
                         ),
-                        "",
-                        paste0(
-                            "   X^2 = ",
-                            format(signif(chi2$statistic, 5)),
-                            ", ",
-                            "df = ",
-                            paste(
-                                sprintf("%.4g", chi2$parameter),
-                                collapse = " and "
+                        statistic = list(
+                            text = paste0(
+                                "   X^2 = ", chi_stat, ", ",
+                                "df = ", paste(chi_df, collapse = " and "), ", ",
+                                "p-value ", chi_p,
+                                simpval
                             ),
-                            ", ",
-                            "p-value ",
-                            ifelse(chi2$p.value < 2.2e-16, "", "= "),
-                            format_pval(chi2$p.value, opts, digits = 5),
-                            simpval
+                            key = paste0("inference.test.", chi_key),
+                            values = chi_values
                         ),
-                        "",
-                        sprintf("          Null Hypothesis: %s", piece1),
-                        sprintf("   Alternative Hypothesis: %s", piece2),
-                        ""
+                        null_hyp = piece1,
+                        alt_hyp = piece2
                     )
                 }
                 HypOut
@@ -737,12 +873,14 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
         mat <- cbind(mat, rep(1, nrow(phat)))
 
-        parts[[length(parts) + 1]] <- out_text("Estimated Proportions")
+        parts[[length(parts) + 1]] <- out_text("Estimated Proportions",
+            .key = "inference.estimate.proportions")
         parts[[length(parts) + 1]] <- out_blank()
         parts[[length(parts) + 1]] <- out_table(
             mat = mat,
             col_headers = c(dn[[2]], "Row sums"),
-            row_headers = dn[[1]]
+            row_headers = dn[[1]],
+            .col_keys = c(rep(NA_character_, length(dn[[2]])), "inference.table.rowSums")
         )
 
         ## B. CI matrix (interleaved lower/upper rows)
@@ -759,7 +897,12 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
         bsCI <- ifelse(bs, " Percentile Bootstrap", "")
         parts[[length(parts) + 1]] <- out_blank()
-        parts[[length(parts) + 1]] <- out_text(paste0(100 * ci.width, "%", bsCI, " Confidence Intervals"))
+        ci_twoway <- ci_values(ci.width, bs)
+        parts[[length(parts) + 1]] <- out_text(
+            paste0(100 * ci.width, "%", bsCI, " Confidence Intervals"),
+            .key = paste0("inference.ci.", ci_twoway$method),
+            .values = ci_twoway[c("level", "count")]
+        )
         parts[[length(parts) + 1]] <- out_blank()
         parts[[length(parts) + 1]] <- out_table(
             mat = cis,
@@ -770,19 +913,26 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
         ## C. Hypothesis test output
         if (!is.null(HypOut)) {
             parts[[length(parts) + 1]] <- out_blank()
-            parts <- c(parts, lapply(HypOut, out_text))
+            parts <- c(parts, HypOut)
         }
 
         ## D. Comparing differences header
         parts[[length(parts) + 1]] <- out_blank()
-        parts[[length(parts) + 1]] <- out_text(paste0(
-            "Comparing differences in ",
-            vn$x,
-            "-distribution proportions between ",
-            vn$y,
-            " groups"
-        ))
-        parts[[length(parts) + 1]] <- out_text("(Note: CIs are not adjusted for multiple comparisons)")
+        parts[[length(parts) + 1]] <- out_text(
+            paste0(
+                "Comparing differences in ",
+                vn$x,
+                "-distribution proportions between ",
+                vn$y,
+                " groups"
+            ),
+            .key = "inference.compareDistributions",
+            .values = list(x = vn$x, y = vn$y)
+        )
+        parts[[length(parts) + 1]] <- out_text(
+            "(Note: CIs are not adjusted for multiple comparisons)",
+            .key = "inference.note.notAdjusted"
+        )
 
         ## E. Bootstrap computation (no formatting changes)
         if (bs) {
@@ -895,12 +1045,16 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
             # Wrap each line in out_text() with "  " prefix
             parts[[length(parts) + 1]] <- out_blank()
-            parts[[length(parts) + 1]] <- out_text(paste0(
-                " # Pairwise differences in proportions of ",
-                vn$x,
-                " = ",
-                lev
-            ))
+            parts[[length(parts) + 1]] <- out_text(
+                paste0(
+                    " # Pairwise differences in proportions of ",
+                    vn$x,
+                    " = ",
+                    lev
+                ),
+                .key = "inference.pairwiseProportions",
+                .values = list(variable = vn$x, level = lev)
+            )
             parts[[length(parts) + 1]] <- out_blank()
             parts <- c(parts, lapply(paste("  ", mat), out_text))
             parts[[length(parts) + 1]] <- out_blank()
@@ -934,15 +1088,46 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
             hypo.mat <- apply(hypo.mat, 2, function(x) format(x, justify = "right"))
             hypo.mat <- apply(hypo.mat, MARGIN = 1, paste0, collapse = " ")
             hypo.mat <- paste0("   ", hypo.mat)
+            or_hyp <- list(
+                hyp_compare("true odds ratio is equal to 1", "oddsRatio", "equal", 1),
+                hyp_compare("true odds ratio is not equal to 1", "oddsRatio", "notEqual", 1)
+            )
+            ## hypo.mat keeps the aligned English; the key translates each line
+            or_hyp_lines <- lapply(1:2, function(i) {
+                out_text(hypo.mat[i],
+                    .key = paste0("inference.hypothesis.",
+                        c("nullLine", "alternativeLine")[i]),
+                    .values = list(hypothesis = list(or_hyp[[i]]))
+                )
+            })
+
+            ## "### Odds Ratio estimates for gender = male" and its baseline
+            epi_heading <- function(text, measure) {
+                list(
+                    out_text(
+                        sprintf("### %s estimates for %s = %s", text, vn$x, dn[[2]][2]),
+                        .key = "inference.epi.estimates",
+                        .values = list(measure = measure, variable = vn$x, level = dn[[2]][2])
+                    ),
+                    out_text(
+                        sprintf("  (baseline: %s = %s)", vn$y, dn[[1]][1]),
+                        .key = "inference.epi.baseline",
+                        .values = list(variable = vn$y, level = dn[[1]][1])
+                    )
+                )
+            }
 
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- out_blank()
-            parts[[length(parts) + 1]] <- out_text(sprintf("### Odds Ratio estimates for %s = %s", vn$x, dn[[2]][2]))
-            parts[[length(parts) + 1]] <- out_text(sprintf("  (baseline: %s = %s)", vn$y, dn[[1]][1]))
-            parts[[length(parts) + 1]] <- out_text(sprintf("  Using conditional maximum likelihood estimation"))
+            parts <- c(parts, epi_heading("Odds Ratio", "oddsRatio"))
+            parts[[length(parts) + 1]] <- out_text(
+                sprintf("  Using conditional maximum likelihood estimation"),
+                .key = "inference.epi.method"
+            )
             parts[[length(parts) + 1]] <- out_blank()
-            parts[[length(parts) + 1]] <- out_text("  For each line:")
-            parts <- c(parts, lapply(hypo.mat, out_text))
+            parts[[length(parts) + 1]] <- out_text("  For each line:",
+                .key = "inference.epi.forEachLine")
+            parts <- c(parts, or_hyp_lines)
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- epi.format(or.mat, "OR", names = rownames(object$tab))
 
@@ -958,8 +1143,7 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- out_blank()
-            parts[[length(parts) + 1]] <- out_text(sprintf("### Risk Ratio estimates for %s = %s", vn$x, dn[[2]][2]))
-            parts[[length(parts) + 1]] <- out_text(sprintf("  (baseline: %s = %s)", vn$y, dn[[1]][1]))
+            parts <- c(parts, epi_heading("Risk Ratio", "riskRatio"))
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- epi.format(rr.mat, "RR", names = rownames(object$tab))
 
@@ -975,8 +1159,7 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- out_blank()
-            parts[[length(parts) + 1]] <- out_text(sprintf("### Risk Difference estimates for %s = %s", vn$x, dn[[2]][2]))
-            parts[[length(parts) + 1]] <- out_text(sprintf("  (baseline: %s = %s)", vn$y, dn[[1]][1]))
+            parts <- c(parts, epi_heading("Risk Difference", "riskDifference"))
             parts[[length(parts) + 1]] <- out_blank()
             parts[[length(parts) + 1]] <- epi.format(rd.mat, "RD", names = rownames(object$tab), 0)
         }
@@ -1006,12 +1189,19 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
         )
 
         parts <- c(parts, list(
-            out_text(caption),
+            out_text(caption,
+                .key = "inference.withCi",
+                .values = c(
+                    list(estimate = if (is.survey) "populationProportions" else "proportions"),
+                    ci_values(ci.width, bs, plural = FALSE)
+                )
+            ),
             out_blank(),
             out_table(
                 mat = mat,
                 col_headers = c("Estimate", "Lower", "Upper"),
-                row_headers = LEVELS
+                row_headers = LEVELS,
+                .col_keys = ci_col_keys
             )
         ))
 
@@ -1110,22 +1300,32 @@ inference.inzbar <- function(object, des, bs, opts, nb, vn, hypothesis,
 
         parts <- c(parts, list(out_blank()))
         if (!is.null(HypOut)) {
-            parts <- c(parts, lapply(HypOut, out_text))
+            parts <- c(parts, HypOut)
         }
         parts <- c(parts, list(
             out_blank(),
-            out_text(sprintf(
-                "### Difference in %sproportions of %s",
-                ifelse(is.survey, "population ", ""),
-                vn$x
-            )),
-            out_text(sprintf(
-                "    with %s%s %sConfidence Intervals%s",
-                ci.width * 100,
-                "%",
-                ifelse(bs, "Percentile Bootstrap ", ""),
-                ifelse(bs, "", " (adjusted for multiple comparisons)")
-            )),
+            out_text(
+                sprintf(
+                    "### Difference in %sproportions of %s",
+                    ifelse(is.survey, "population ", ""),
+                    vn$x
+                ),
+                .key = paste0("inference.estimate.",
+                    if (is.survey) "populationProportionDifference" else "proportionDifference"),
+                .values = list(variable = vn$x)
+            ),
+            out_text(
+                sprintf(
+                    "    with %s%s %sConfidence Intervals%s",
+                    ci.width * 100,
+                    "%",
+                    ifelse(bs, "Percentile Bootstrap ", ""),
+                    ifelse(bs, "", " (adjusted for multiple comparisons)")
+                ),
+                ## bootstrap intervals are not adjusted
+                .key = if (bs) "inference.with" else "inference.withAdjusted",
+                .values = ci_values(ci.width, bs)
+            ),
             out_blank()
         ))
         parts <- c(parts, lapply(paste0(" ", mat), out_text))
@@ -1277,11 +1477,13 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
     trend <- object$trend
 
     if (is.null(trend)) {
-        return("Please specify a trend line to obtain inference information.")
+        return(out_text("Please specify a trend line to obtain inference information.",
+            .key = "inference.errors.noTrend"))
     }
 
     if (bs & nrow(d) < 10) {
-        return("Not enough observations to perform bootstrap simulation.")
+        return(out_text("Not enough observations to perform bootstrap simulation.",
+            .key = "inference.errors.bootstrapTooFew"))
     }
 
     is.survey <- !is.null(des)
@@ -1290,6 +1492,7 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
     ## Ensure the order is linear/quad/cubic
     allT <- c("linear", "quadratic", "cubic")
     tr <- (1:3)[allT %in% trend]
+    ## allT[t] is also the trend's key id under inference.trend
 
     parts <- list()
 
@@ -1310,7 +1513,9 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
                             "Quadratic",
                             "Cubic"
                         ),
-                        " trend"
+                        " trend",
+                        .key = "inference.errors.tooFewForTrend",
+                        .values = list(n = nrow(d), trend = allT[t])
                     )
                 )
             )
@@ -1318,7 +1523,8 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
         } else {
             if (bs) {
                 if (is.survey) {
-                    return("Bootstrap inference not yet implemented for survey data.")
+                    return(out_text("Bootstrap inference not yet implemented for survey data.",
+                        .key = "inference.errors.bootstrapSurvey"))
                 }
 
                 b <- boot(d,
@@ -1376,12 +1582,15 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
 
             rn <- format_trend_power_labels(vn$x, t)
             row_headers <- c("Intercept", rn)
+            row_keys <- c("inference.table.intercept", rep(NA_character_, length(rn)))
             col_headers <- c("Estimate", "Lower", "Upper", if (!bs) "p-value")
+            col_keys <- c(ci_col_keys, if (!bs) "inference.table.pValue")
 
             # Handle correlation row for bootstrap linear trend
             if (bs & t == 1) {
                 mat <- rbind(mat, covMat)
                 row_headers <- c(row_headers, "correlation")
+                row_keys <- c(row_keys, "inference.table.correlation")
                 separator_after <- 2L
             } else {
                 separator_after <- NULL
@@ -1399,14 +1608,21 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
                         ),
                         " Trend Coefficients with ", ci.width * 100, "% ",
                         ifelse(bs, "Percentile Bootstrap ", ""),
-                        "Confidence Intervals"
+                        "Confidence Intervals",
+                        .key = "inference.withCi",
+                        .values = c(
+                            list(estimate = "trend", trend = allT[t]),
+                            ci_values(ci.width, bs)
+                        )
                     ),
                     out_blank(),
                     out_table(
                         mat,
                         col_headers = col_headers,
                         row_headers = row_headers,
-                        separator_after = separator_after
+                        separator_after = separator_after,
+                        .col_keys = col_keys,
+                        .row_keys = row_keys
                     )
                 )
             )
@@ -1417,7 +1633,10 @@ inference.inzscatter <- function(object, des, bs, opts, nb, vn, survey.options, 
                     parts,
                     list(
                         out_blank(2L),
-                        out_text("   p-values for the null hypothesis of no association, H0: beta = 0")
+                        out_text(
+                            "   p-values for the null hypothesis of no association, H0: beta = 0",
+                            .key = "inference.note.trendPValues"
+                        )
                     )
                 )
             }
