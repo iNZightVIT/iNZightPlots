@@ -41,7 +41,9 @@ out_table <- function(mat,
                       col_sep = "   ",
                       justify = "right",
                       separator_after = NULL,
-                      caption = NULL) {
+                      caption = NULL,
+                      .col_keys = NULL,
+                      .row_keys = NULL) {
     stopifnot(is.matrix(mat) || is.data.frame(mat))
     ## Keep data.frames so mixed numeric/character columns survive for the wire
     ## (e.g. estimates as numbers + format_pval strings). Matrices stay matrices.
@@ -60,7 +62,11 @@ out_table <- function(mat,
         col_sep = col_sep,
         justify = justify,
         separator_after = as.integer(separator_after %||% integer(0)),
-        caption = caption
+        caption = caption,
+        ## Translation keys parallel to col_headers / row_headers: NA where
+        ## the header is data (a level or variable name), not fixed text.
+        .col_keys = .col_keys,
+        .row_keys = .row_keys
     )
 }
 
@@ -180,6 +186,13 @@ i18n_ref <- function(key, ...) {
 ## the English text, plus the key and values that translate it.
 i18n_item <- function(text, key, ...) {
     c(list(text = text), i18n_ref(key, ...))
+}
+
+## English text of plain strings and i18n_item()s alike
+i18n_text <- function(items) {
+    vapply(items, function(item) {
+        if (is.list(item)) item$text else item
+    }, character(1L), USE.NAMES = FALSE)
 }
 
 out_text <- function(..., .bold = FALSE, .italic = FALSE,
@@ -327,9 +340,12 @@ format_plain.out_kv <- function(x, ...) {
     paste0(strrep(" ", x$indent), keys, x$pairs)
 }
 
+## .i18n: list(name =, null_hyp =, alt_hyp =) of i18n_ref()s.
+## extras: plain strings or i18n_item()s (English text plus key).
 out_test <- function(name, statistic, parameter, p_value,
-                     null_hyp, alt_hyp, extras = NULL, opts = NULL) {
-    out_node("test",
+                     null_hyp, alt_hyp, extras = NULL, opts = NULL,
+                     .i18n = NULL) {
+    node <- out_node("test",
         name = name,
         statistic = statistic,
         parameter = parameter,
@@ -339,6 +355,8 @@ out_test <- function(name, statistic, parameter, p_value,
         extras = extras,
         opts = opts
     )
+    if (!is.null(.i18n)) node$.i18n <- .i18n
+    node
 }
 
 #' @exportS3Method format_plain out_test
@@ -381,7 +399,7 @@ format_plain.out_test <- function(x, ...) {
         "",
         paste0("          Null Hypothesis: ", x$null_hyp),
         paste0("   Alternative Hypothesis: ", x$alt_hyp),
-        if (!is.null(x$extras)) c("", x$extras)
+        if (!is.null(x$extras)) c("", i18n_text(x$extras))
     )
 }
 

@@ -580,8 +580,9 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
 
             xtype <- vartypes[[vnames$x]]
             header_shape <- NULL
-            ## subset is always sent: i18next prints a missing {{subset}} literally
-            header_values <- list(x = vnames$x, subset = "")
+            ## subset is always sent: i18next prints a missing {{subset}} literally.
+            ## kind ("summary" / "inference") picks the heading's first word.
+            header_values <- list(kind = summary.type, x = vnames$x, subset = "")
             header <- switch(xtype,
                 "numeric" = {
                     if ("y" %in% names(vnames)) {
@@ -640,7 +641,7 @@ summary.inzplotoutput <- function(object, summary.type = "summary",
                 }
             )
             header_key <- if (!is.null(header_shape)) {
-                paste0("plotSummary.section.", summary.type, ".", header_shape)
+                paste0("plotSummary.section.", header_shape)
             }
 
             if (o != "all") {
@@ -731,7 +732,12 @@ summary.inzdata <- function(object, des, width = 100, ...) {
             out_blank(),
             out_table(num_mat,
                 col_headers = c("min", "max", "n. missing"),
-                row_headers = names(numvars)
+                row_headers = names(numvars),
+                .col_keys = c(
+                    "datasetInfo.headers.min",
+                    "datasetInfo.headers.max",
+                    "datasetInfo.headers.missing"
+                )
             ),
             out_blank()
         )
@@ -757,7 +763,11 @@ summary.inzdata <- function(object, des, width = 100, ...) {
             out_blank(),
             out_table(cat_mat,
                 col_headers = c("n. categories", "n. missing"),
-                row_headers = names(catvars)
+                row_headers = names(catvars),
+                .col_keys = c(
+                    "plotSummary.inzdata.nCategories",
+                    "datasetInfo.headers.missing"
+                )
             ),
             out_blank()
         )
@@ -776,10 +786,23 @@ summary.inzdata <- function(object, des, width = 100, ...) {
             .values = if (has_name) list(name = dataset_name)
         ),
         out_kv(
-            "Number of observations (rows)" = nrow(object),
-            "Number of variables (columns)" = sprintf(
-                "%s (%s numeric and %s categorical)",
-                ncol(object), n.numeric, n.factor
+            list(
+                "Number of observations (rows)" = nrow(object),
+                "Number of variables (columns)" = sprintf(
+                    "%s (%s numeric and %s categorical)",
+                    ncol(object), n.numeric, n.factor
+                )
+            ),
+            .i18n = list(
+                list(label = "plotSummary.inzdata.observations"),
+                list(
+                    label = "plotSummary.inzdata.variables",
+                    value = i18n_ref("plotSummary.inzdata.variableCounts",
+                        total = ncol(object),
+                        numeric = n.numeric,
+                        categorical = n.factor
+                    )
+                )
             )
         ),
         out_blank(),

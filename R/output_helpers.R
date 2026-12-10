@@ -1,3 +1,18 @@
+## Translation key ids shared by every confidence-interval table.
+ci_col_keys <- c("inference.table.estimate", "inference.table.lower", "inference.table.upper")
+
+## Values for "inference.withCi" / "inference.ci.*": which interval, its
+## level, and count (1 = "Interval", more = "Intervals").
+ci_values <- function(ci_width, bootstrap = FALSE, plural = TRUE) {
+    list(
+        method = if (bootstrap) "bootstrap" else "normal",
+        level = ci_width * 100,
+        count = if (plural) 2L else 1L
+    )
+}
+
+## estimate_key names the estimate under "inference.estimate" (e.g. "mean",
+## whose plural form "Group Means" is chosen by count).
 out_ci_section <- function(estimates, lower, upper,
                            label = "Mean",
                            ci_width = 0.95,
@@ -5,7 +20,8 @@ out_ci_section <- function(estimates, lower, upper,
                            by_factor = FALSE,
                            factor_names = NULL,
                            plural = NULL,
-                           digits = 4L) {
+                           digits = 4L,
+                           estimate_key = NULL) {
     if (is.null(plural)) plural <- by_factor
 
     mat <- cbind(estimates, lower, upper)
@@ -18,12 +34,18 @@ out_ci_section <- function(estimates, lower, upper,
     )
 
     out_group(
-        out_text(header_text),
+        out_text(header_text,
+            .key = if (!is.null(estimate_key)) "inference.withCi",
+            .values = if (!is.null(estimate_key)) {
+                c(list(estimate = estimate_key), ci_values(ci_width, bootstrap, plural))
+            }
+        ),
         out_blank(),
         out_table(mat,
             col_headers = c("Estimate", "Lower", "Upper"),
             row_headers = factor_names,
-            digits = digits
+            digits = digits,
+            .col_keys = ci_col_keys
         )
     )
 }
